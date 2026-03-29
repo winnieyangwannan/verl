@@ -408,6 +408,21 @@ class RLHFDataset(Dataset):
             images: List of images.
             videos: List of videos, each video is a tuple of (video_tensor, video_metadata).
         """
+        # Check if messages contain any vision content before importing qwen_vl_utils
+        has_vision_content = False
+        for message in messages:
+            content = message.get("content", [])
+            if isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") in ("image", "video"):
+                        has_vision_content = True
+                        break
+            if has_vision_content:
+                break
+
+        if not has_vision_content:
+            return None, None
+
         from qwen_vl_utils import process_vision_info
 
         images, videos = process_vision_info(messages, image_patch_size=image_patch_size, return_video_metadata=True)

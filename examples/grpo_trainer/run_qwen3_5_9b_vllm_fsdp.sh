@@ -1,9 +1,27 @@
 # dependency: vllm==0.18.0, transformers@<cc7ab9be>
+
+"""
+bash examples/grpo_trainer/run_qwen3_5_9b_vllm_fsdp.sh
+"""
 set -x
+export VLLM_WORKER_MULTIPROC_METHOD=spawn
+export VLLM_LOGGING_LEVEL=DEBUG
+
+# Fix libstdc++ version mismatch: prioritize conda's libstdc++.so over system version
+# to avoid GLIBCXX_* symbol errors when loading compiled extensions
+export LD_LIBRARY_PATH=$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
+
+# Disable optional Triton kernels and use V0 engine (more stable)
+export VLLM_NO_OSS_TRITON=1
+export VLLM_USE_V1=0
+
+# Save wandb artifacts under /checkpoint instead of home
+export WANDB_DIR=/checkpoint/maui_sft/winnieyangwn/verl/wandb
+export WANDB_CACHE_DIR=/checkpoint/maui_sft/winnieyangwn/verl/wandb/.cache
 
 project_name='GRPO-Qwen3_5'
 exp_name='GRPO-Qwen3_5-9B'
-gen_tp=2 # 4
+gen_tp=2
 sp_size=1
 ENGINE=${1:-vllm}
 RAY_DATA_HOME=${RAY_DATA_HOME:-"/checkpoint/maui_sft/winnieyangwn/verl"}
@@ -22,12 +40,11 @@ python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     data.train_files="${TRAIN_FILE}" \
     data.val_files="${TEST_FILE}" \
-    data.train_batch_size=64 \
+    data.train_batch_size=32 \
     data.max_prompt_length=1024 \
     data.max_response_length=2048 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
-    # data.image_key=images \ # GSM8K is text-only
     data.shuffle=False \
     actor_rollout_ref.model.path=${MODEL_PATH} \
     actor_rollout_ref.model.use_remove_padding=True \
@@ -62,25 +79,28 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.ignore_eos=False \
     actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1 \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${gen_tp} \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.6 \
-    actor_rollout_ref.rollout.n=5 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.3 \
+    actor_rollout_ref.rollout.max_model_len=3072 \
+    actor_rollout_ref.rollout.n=2 \
     actor_rollout_ref.rollout.enable_chunked_prefill=True \
-    actor_rollout_ref.rollout.max_num_batched_tokens=8192 \
+    actor_rollout_ref.rollout.max_num_batched_tokens=4096 \
     actor_rollout_ref.rollout.free_cache_engine=True \
-    actor_rollout_ref.rollout.enforce_eager=False \
+    actor_rollout_ref.rollout.enforce_eager=True \
     actor_rollout_ref.rollout.enable_prefix_caching=False \
-    actor_rollout_ref.rollout.checkpoint_engine.update_weights_bucket_megabytes=6144 \
+    `# Buffer size (MB) for weight transfer to vLLM. Must fit largest tensor (e.g., embed_tokens).` \
+    actor_rollout_ref.rollout.checkpoint_engine.update_weights_bucket_megabytes=4096 \
     algorithm.use_kl_in_reward=False \
     trainer.use_legacy_worker_impl=auto \
     trainer.critic_warmup=0 \
-    trainer.logger=['console','tensorboard'] \
+    trainer.logger='["console","wandb"]' \
     trainer.project_name="${project_name}" \
     trainer.experiment_name="${exp_name}" \
     trainer.n_gpus_per_node=8 \
     trainer.nnodes=1 \
     trainer.balance_batch=False \
-    trainer.resume_from_path=checkpoints/ \
+    trainer.default_local_dir=/checkpoint/maui_sft/winnieyangwn/verl/ckpts/${project_name}/${exp_name} \
+    trainer.resume_from_path=/checkpoint/maui_sft/winnieyangwn/verl/ckpts/ \
     trainer.val_before_train=True \
-    trainer.save_freq=5 \
+    trainer.save_freq=50 \
     trainer.test_freq=5 \
     trainer.total_epochs=15 $@ 2>&1 | tee ${LOGS_DIR}/qwen3_5-9b-${start_time}.log
